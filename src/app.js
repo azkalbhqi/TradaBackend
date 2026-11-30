@@ -1,4 +1,5 @@
 import express from 'express';
+import path from 'path';
 import cors from 'cors';
 import helmet from 'helmet';
 import morgan from 'morgan';
@@ -27,8 +28,9 @@ app.use(helmet({
 }));                                              // Allow Swagger UI & cross-origin frontend requests
 app.use(cors());                                  // Allow cross-origin requests
 app.use(morgan('dev'));                           // Logger
-app.use(express.json());                          // Parse JSON body
-app.use(express.urlencoded({ extended: true }));
+app.use(express.json({ limit: '10mb' }));            // Parse JSON body (supports base64 image uploads)
+app.use(express.urlencoded({ extended: true, limit: '10mb' }));
+app.use('/uploads', express.static(path.resolve('uploads')));
 
 // --- Swagger Documentation ---
 app.use('/api-docs', swaggerUi.serve, swaggerUi.setup(swaggerSpec, {

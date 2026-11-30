@@ -4,6 +4,7 @@ import {
   TICKER_DEFINITIONS,
   resolveModuleKey
 } from './market.constants.js';
+import { sharedCache } from '../../utils/cache.js';
 
 const YAHOO_HOSTS = [
   'https://query1.finance.yahoo.com',
@@ -15,21 +16,15 @@ const DEFAULT_USER_AGENT =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36';
 
 const CACHE_TTL_MS = 60 * 1000; // 60 seconds
-const marketCache = new Map();
 
 const getCached = (key, refresh) => {
   if (refresh === 'true' || refresh === true) return null;
-  const entry = marketCache.get(key);
-  if (!entry) return null;
-  if (Date.now() > entry.expiresAt) {
-    marketCache.delete(key);
-    return null;
-  }
-  return entry.value;
+  const cached = sharedCache.get(`market:${key}`);
+  return cached !== undefined ? cached : null;
 };
 
 const setCached = (key, value) => {
-  marketCache.set(key, { value, expiresAt: Date.now() + CACHE_TTL_MS });
+  sharedCache.set(`market:${key}`, value, CACHE_TTL_MS);
 };
 
 /**

@@ -1,73 +1,75 @@
 import supabase from '../config/supabase.js';
 import prisma from '../config/prisma.js';
+import { sharedCache } from '../utils/cache.js';
 
-// Short-lived in-memory token cache (60s) to avoid hitting Supabase Auth rate limits on every API request
+// Short-lived in-memory token & user caches to avoid redundant Supabase Auth/DB round-trips
 const TOKEN_CACHE_TTL_MS = 60 * 1000;
-const tokenCache = new Map();
+const LOCAL_USER_CACHE_TTL_MS = 30 * 1000;
 
 const verifyTokenWithCache = async (token) => {
-  const cached = tokenCache.get(token);
-  if (cached && cached.expiresAt > Date.now()) {
-    return cached.supabaseUser;
-  }
-
-  const { data, error } = await supabase.auth.getUser(token);
-  if (error || !data?.user) {
-    tokenCache.delete(token);
-    return null;
-  }
-
-  tokenCache.set(token, {
-    supabaseUser: data.user,
-    expiresAt: Date.now() + TOKEN_CACHE_TTL_MS,
-  });
-  return data.user;
+  return sharedCache.getOrSet(
+    `auth:token:${token}`,
+    async () => {
+      const { data, error } = await supabase.auth.getUser(token);
+      if (error || !data?.user) {
+        return null;
+      }
+      return data.user;
+    },
+    { ttlMs: TOKEN_CACHE_TTL_MS }
+  );
 };
 
 /**
  * Ensure a Supabase Auth user has a corresponding row in the Prisma User table
- * so relational foreign keys (Signal, Information, ChatHistory) work seamlessly.
+ * so relational foreign keys (Signal, Information) work seamlessly.
  */
 export const syncLocalUser = async (supabaseUser, preferredUsername) => {
   if (!supabaseUser?.id || !supabaseUser?.email) {
     return null;
   }
 
-  const existingBySupabase = await prisma.user.findUnique({
-    where: { supabase_id: supabaseUser.id },
-  });
-  if (existingBySupabase) {
-    return existingBySupabase;
-  }
+  return sharedCache.getOrSet(
+    `auth:local:${supabaseUser.id}`,
+    async () => {
+      const existingBySupabase = await prisma.user.findUnique({
+        where: { supabase_id: supabaseUser.id },
+      });
+      if (existingBySupabase) {
+        return existingBySupabase;
+      }
 
-  const existingByEmail = await prisma.user.findUnique({
-    where: { email: supabaseUser.email },
-  });
-  if (existingByEmail) {
-    return prisma.user.update({
-      where: { id: existingByEmail.id },
-      data: { supabase_id: supabaseUser.id },
-    });
-  }
+      const existingByEmail = await prisma.user.findUnique({
+        where: { email: supabaseUser.email },
+      });
+      if (existingByEmail) {
+        return prisma.user.update({
+          where: { id: existingByEmail.id },
+          data: { supabase_id: supabaseUser.id },
+        });
+      }
 
-  const baseUsername =
-    preferredUsername ||
-    supabaseUser.user_metadata?.username ||
-    supabaseUser.email.split('@')[0];
+      const baseUsername =
+        preferredUsername ||
+        supabaseUser.user_metadata?.username ||
+        supabaseUser.email.split('@')[0];
 
-  let username = baseUsername;
-  const usernameTaken = await prisma.user.findUnique({ where: { username } });
-  if (usernameTaken) {
-    username = `${baseUsername}_${supabaseUser.id.slice(0, 6)}`;
-  }
+      let username = baseUsername;
+      const usernameTaken = await prisma.user.findUnique({ where: { username } });
+      if (usernameTaken) {
+        username = `${baseUsername}_${supabaseUser.id.slice(0, 6)}`;
+      }
 
-  return prisma.user.create({
-    data: {
-      supabase_id: supabaseUser.id,
-      email: supabaseUser.email,
-      username,
+      return prisma.user.create({
+        data: {
+          supabase_id: supabaseUser.id,
+          email: supabaseUser.email,
+          username,
+        },
+      });
     },
-  });
+    { ttlMs: LOCAL_USER_CACHE_TTL_MS }
+  );
 };
 
 const extractBearerToken = (req) => {

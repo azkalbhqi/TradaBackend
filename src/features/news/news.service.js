@@ -1,23 +1,8 @@
 import axios from 'axios';
+import { sharedCache } from '../../utils/cache.js';
 
 const NEWS_BASE_URL = process.env.NEWS_BASE_URL || 'https://api.freenewsapi.io/v1';
 const CACHE_TTL_MS = 2 * 60 * 1000; // 2 minutes
-const newsCache = new Map();
-
-const getCached = (key, refresh) => {
-  if (refresh === 'true' || refresh === true) return null;
-  const entry = newsCache.get(key);
-  if (!entry) return null;
-  if (Date.now() > entry.expiresAt) {
-    newsCache.delete(key);
-    return null;
-  }
-  return entry.value;
-};
-
-const setCached = (key, value) => {
-  newsCache.set(key, { value, expiresAt: Date.now() + CACHE_TTL_MS });
-};
 
 export const getFinanceNews = async ({
   language = 'en',
@@ -53,26 +38,28 @@ export const getFinanceNews = async ({
   }
 
   const cacheKey = `news:${JSON.stringify(params)}`;
-  const cached = getCached(cacheKey, refresh);
-  if (cached) return cached;
+  const forceRefresh = refresh === 'true' || refresh === true;
 
   try {
-    const response = await axios.get(`${NEWS_BASE_URL}/news`, {
-      params,
-      headers: {
-        'x-api-key': apiKey,
-        'Accept': 'application/json'
+    return await sharedCache.getOrSet(
+      cacheKey,
+      async () => {
+        const response = await axios.get(`${NEWS_BASE_URL}/news`, {
+          params,
+          headers: {
+            'x-api-key': apiKey,
+            'Accept': 'application/json'
+          },
+          timeout: 10000
+        });
+
+        return {
+          articles: response.data?.data || [],
+          meta: response.data?.meta || {}
+        };
       },
-      timeout: 10000
-    });
-
-    const result = {
-      articles: response.data?.data || [],
-      meta: response.data?.meta || {}
-    };
-
-    setCached(cacheKey, result);
-    return result;
+      { ttlMs: CACHE_TTL_MS, forceRefresh }
+    );
   } catch (error) {
     const upstreamMsg =
       error.response?.data?.message ||
@@ -94,22 +81,25 @@ export const getNewsDetail = async (uuid, { refresh } = {}) => {
   }
 
   const cacheKey = `news:detail:${uuid}`;
-  const cached = getCached(cacheKey, refresh);
-  if (cached) return cached;
+  const forceRefresh = refresh === 'true' || refresh === true;
 
   try {
-    const response = await axios.get(`${NEWS_BASE_URL}/details`, {
-      params: { uuid },
-      headers: {
-        'x-api-key': apiKey,
-        'Accept': 'application/json'
-      },
-      timeout: 10000
-    });
+    return await sharedCache.getOrSet(
+      cacheKey,
+      async () => {
+        const response = await axios.get(`${NEWS_BASE_URL}/details`, {
+          params: { uuid },
+          headers: {
+            'x-api-key': apiKey,
+            'Accept': 'application/json'
+          },
+          timeout: 10000
+        });
 
-    const detail = response.data?.data || null;
-    if (detail) setCached(cacheKey, detail);
-    return detail;
+        return response.data?.data || null;
+      },
+      { ttlMs: CACHE_TTL_MS, forceRefresh }
+    );
   } catch (error) {
     if (error.response?.status === 404) return null;
     const upstreamMsg =

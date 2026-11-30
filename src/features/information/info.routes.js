@@ -8,6 +8,7 @@ router.use(authenticate);
 
 router.get('/', infoController.getAllInfos);
 router.get('/new', infoController.getNewInfos);
+router.post('/upload-image', requireRole('admin', 'superadmin'), infoController.uploadInfoImage);
 router.get('/:id', infoController.getInfoDetail);
 router.post('/', requireRole('admin', 'superadmin'), infoController.createInfo);
 router.put('/:id', requireRole('admin', 'superadmin'), infoController.updateInfo);

@@ -35,7 +35,6 @@ model User {
   favorite      Symbol?       @relation(fields: [fav_symbol_id], references: [id])
 
   // Other Relations
-  chat_histories ChatHistory[]
   informations   Information[]
   signals        Signal[]
   admin_logs     AdminLog[]
@@ -103,21 +102,14 @@ model Information {
   sender_id  Int?
   title      String
   body       String    @db.Text
+  image_url  String?
   created_at DateTime  @default(now())
   updated_at DateTime? @updatedAt
 
   sender     User?     @relation(fields: [sender_id], references: [id])
-}
 
-model ChatHistory {
-  id         String   @id @default(uuid())
-  user_id    Int
-  sender     String   // system, user, gemini
-  title      String?
-  body       String   @db.Text
-  created_at DateTime @default(now())
-
-  user       User     @relation(fields: [user_id], references: [id], onDelete: Cascade)
+  @@index([created_at(sort: Desc)])
+  @@index([sender_id])
 }
 
 model Signal {
@@ -134,4 +126,8 @@ model Signal {
 
   // symbol          Symbol   @relation(fields: [symbol_id], references: [id], onDelete: Cascade)
   sender     User?     @relation(fields: [sender_id], references: [id])
+
+  @@index([created_at(sort: Desc)])
+  @@index([sender_id, created_at(sort: Desc)])
+  @@index([status])
 }

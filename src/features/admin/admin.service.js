@@ -1,5 +1,8 @@
 import prisma from '../../config/prisma.js';
 import supabase, { supabaseAdmin } from '../../config/supabase.js';
+import { sharedCache } from '../../utils/cache.js';
+
+const STATS_CACHE_TTL_MS = 30 * 1000;
 
 export const recordAdminLog = async ({
   adminId,
@@ -27,19 +30,23 @@ export const recordAdminLog = async ({
 
 export const calculateSignalStats = (signals) => {
   const totalSignals = signals.length;
-  const activeSignals = signals.filter((s) => s.status === 'active').length;
-  const runningSignals = signals.filter((s) => s.status === 'running').length;
-  const profitSignals = signals.filter((s) => s.status === 'profit').length;
-  const lossSignals = signals.filter((s) => s.status === 'loss').length;
-  const cancelledSignals = signals.filter((s) => s.status === 'cancelled').length;
-
-  const closedCount = profitSignals + lossSignals;
-  const winrate = closedCount > 0 ? Number(((profitSignals / closedCount) * 100).toFixed(2)) : 0;
-
+  let activeSignals = 0;
+  let runningSignals = 0;
+  let profitSignals = 0;
+  let lossSignals = 0;
+  let cancelledSignals = 0;
   let rrSum = 0;
   let rrCount = 0;
 
   for (const s of signals) {
+    switch (s.status) {
+      case 'active': activeSignals += 1; break;
+      case 'running': runningSignals += 1; break;
+      case 'profit': profitSignals += 1; break;
+      case 'loss': lossSignals += 1; break;
+      case 'cancelled': cancelledSignals += 1; break;
+    }
+
     const entry = Number(s.entry_price);
     const sl = Number(s.sl_price);
     const tp = Number(s.tp_price);
@@ -53,6 +60,8 @@ export const calculateSignalStats = (signals) => {
     }
   }
 
+  const closedCount = profitSignals + lossSignals;
+  const winrate = closedCount > 0 ? Number(((profitSignals / closedCount) * 100).toFixed(2)) : 0;
   const meanRR = rrCount > 0 ? Number((rrSum / rrCount).toFixed(2)) : 0;
 
   return {
@@ -68,62 +77,78 @@ export const calculateSignalStats = (signals) => {
 };
 
 export const getAdminStats = async (adminId) => {
-  const user = await prisma.user.findUnique({
-    where: { id: Number(adminId) },
-    select: {
-      id: true,
-      username: true,
-      email: true,
-      role: true,
-      signals: true,
-      _count: {
-        select: { informations: true },
-      },
-    },
-  });
+  return sharedCache.getOrSet(
+    `admin:stats:${adminId}`,
+    async () => {
+      const user = await prisma.user.findUnique({
+        where: { id: Number(adminId) },
+        select: {
+          id: true,
+          username: true,
+          email: true,
+          role: true,
+          signals: {
+            select: { status: true, entry_price: true, sl_price: true, tp_price: true },
+          },
+          _count: {
+            select: { informations: true },
+          },
+        },
+      });
 
-  if (!user) return null;
+      if (!user) return null;
 
-  return {
-    admin: {
-      id: user.id,
-      username: user.username,
-      email: user.email,
-      role: user.role,
+      return {
+        admin: {
+          id: user.id,
+          username: user.username,
+          email: user.email,
+          role: user.role,
+        },
+        infoCount: user._count.informations,
+        ...calculateSignalStats(user.signals),
+      };
     },
-    infoCount: user._count.informations,
-    ...calculateSignalStats(user.signals),
-  };
+    { ttlMs: STATS_CACHE_TTL_MS }
+  );
 };
 
 export const getAllAdminsStats = async () => {
-  const admins = await prisma.user.findMany({
-    where: {
-      role: { in: ['admin', 'superadmin'] },
-    },
-    orderBy: { created_at: 'asc' },
-    select: {
-      id: true,
-      username: true,
-      email: true,
-      role: true,
-      signals: true,
-      _count: {
-        select: { informations: true },
-      },
-    },
-  });
+  return sharedCache.getOrSet(
+    'admin:stats:all',
+    async () => {
+      const admins = await prisma.user.findMany({
+        where: {
+          role: { in: ['admin', 'superadmin'] },
+        },
+        orderBy: { created_at: 'asc' },
+        select: {
+          id: true,
+          username: true,
+          email: true,
+          role: true,
+          signals: {
+            select: { status: true, entry_price: true, sl_price: true, tp_price: true },
+          },
+          _count: {
+            select: { informations: true },
+          },
+        },
+      });
 
-  return admins.map((u) => ({
-    admin: {
-      id: u.id,
-      username: u.username,
-      email: u.email,
-      role: u.role,
+      return admins.map((u) => ({
+        admin: {
+          id: u.id,
+          username: u.username,
+          email: u.email,
+          role: u.role,
+        },
+        infoCount: u._count.informations,
+        ...calculateSignalStats(u.signals),
+      }));
     },
-    infoCount: u._count.informations,
-    ...calculateSignalStats(u.signals),
-  }));
+    { ttlMs: STATS_CACHE_TTL_MS }
+  );
 };
 
 export const getAllUsers = async () => {
