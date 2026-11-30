@@ -6,20 +6,45 @@ const prisma = new PrismaClient();
 async function main() {
   console.log('🌱 Starting database seeding...');
 
-  // 1. Seed Demo User
+  // 1. Seed Demo Users (superadmin, admin, user)
   const salt = await bcrypt.genSalt(10);
   const passwordHash = await bcrypt.hash('password123', salt);
 
+  const superAdminUser = await prisma.user.upsert({
+    where: { email: 'superadmin@trada.local' },
+    update: { role: 'superadmin' },
+    create: {
+      username: 'superadmin',
+      email: 'superadmin@trada.local',
+      password_hash: passwordHash,
+      role: 'superadmin',
+    },
+  });
+  console.log(`✔ Superadmin seeded: ${superAdminUser.username}`);
+
   const demoUser = await prisma.user.upsert({
     where: { email: 'admin@tradebackend.local' },
-    update: {},
+    update: { role: 'admin' },
     create: {
       username: 'admin',
       email: 'admin@tradebackend.local',
       password_hash: passwordHash,
+      role: 'admin',
     },
   });
-  console.log(`✔ User seeded: ${demoUser.username}`);
+  console.log(`✔ Admin seeded: ${demoUser.username}`);
+
+  const regularUser = await prisma.user.upsert({
+    where: { email: 'trader@trada.local' },
+    update: { role: 'user' },
+    create: {
+      username: 'trader',
+      email: 'trader@trada.local',
+      password_hash: passwordHash,
+      role: 'user',
+    },
+  });
+  console.log(`✔ User seeded: ${regularUser.username}`);
 
   // 2. Seed Crypto Symbols
   const symbolsData = [

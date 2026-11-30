@@ -1,5 +1,10 @@
 import prisma from '../../config/prisma.js';
 
+const formatInformation = (info) => ({
+  ...info,
+  sender: info.sender ? info.sender.username : 'System',
+});
+
 export const getAllInformation = async () => {
   const result = await prisma.information.findMany({
     orderBy: { created_at: 'desc' },
@@ -10,12 +15,7 @@ export const getAllInformation = async () => {
     }
   });
 
- 
-  // Mapping: Kalau sender null, ganti username jadi 'System'
-  return result.map((info) => ({
-    ...info,
-    sender: info.sender ? info.sender.username : 'System'
-  }));
+  return result.map(formatInformation);
 };
 
 export const getInformationById = async (id) => {
@@ -30,11 +30,7 @@ export const getInformationById = async (id) => {
 
   if (!info) return null;
 
-  // Mapping untuk satu data
-  return {
-    ...info,
-    sender: info.sender ? info.sender.username : 'System'
-  };
+  return formatInformation(info);
 };
 
 export const createInformation = async (data) => {
@@ -68,7 +64,7 @@ export const getNewInformation = async () => {
       },
     });
 
-    return result; // Critical: You need to return the data!
+    return result.map(formatInformation);
   } catch (error) {
     console.error("Error fetching new information:", error);
     throw error; // Or return an empty array [] depending on your error strategy

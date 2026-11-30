@@ -1,105 +1,148 @@
-import jwt from 'jsonwebtoken';
+import supabase from '../config/supabase.js';
 import prisma from '../config/prisma.js';
 
-const getAccessSecret = () => {
-  const secret = process.env.JWT_ACCESS_SECRET || process.env.JWT_SECRET;
-  if (!secret) {
-    throw new Error('JWT_ACCESS_SECRET is not configured');
+// Short-lived in-memory token cache (60s) to avoid hitting Supabase Auth rate limits on every API request
+const TOKEN_CACHE_TTL_MS = 60 * 1000;
+const tokenCache = new Map();
+
+const verifyTokenWithCache = async (token) => {
+  const cached = tokenCache.get(token);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.supabaseUser;
   }
-  return secret;
+
+  const { data, error } = await supabase.auth.getUser(token);
+  if (error || !data?.user) {
+    tokenCache.delete(token);
+    return null;
+  }
+
+  tokenCache.set(token, {
+    supabaseUser: data.user,
+    expiresAt: Date.now() + TOKEN_CACHE_TTL_MS,
+  });
+  return data.user;
 };
 
-const verifyBearerToken = async (authHeader) => {
-  if (!authHeader || !authHeader.startsWith('Bearer ')) {
-    const err = new Error('Authorization header missing or malformed');
-    err.statusCode = 401;
-    throw err;
+/**
+ * Ensure a Supabase Auth user has a corresponding row in the Prisma User table
+ * so relational foreign keys (Signal, Information, ChatHistory) work seamlessly.
+ */
+export const syncLocalUser = async (supabaseUser, preferredUsername) => {
+  if (!supabaseUser?.id || !supabaseUser?.email) {
+    return null;
   }
 
-  const token = authHeader.slice(7).trim();
-  if (!token) {
-    const err = new Error('Access token is required');
-    err.statusCode = 401;
-    throw err;
+  const existingBySupabase = await prisma.user.findUnique({
+    where: { supabase_id: supabaseUser.id },
+  });
+  if (existingBySupabase) {
+    return existingBySupabase;
   }
 
-  let decoded;
-  try {
-    decoded = jwt.verify(token, getAccessSecret(), { algorithms: ['HS256'] });
-  } catch (error) {
-    const err = new Error(
-      error.name === 'TokenExpiredError' ? 'Access token expired' : 'Invalid access token'
-    );
-    err.statusCode = 401;
-    throw err;
+  const existingByEmail = await prisma.user.findUnique({
+    where: { email: supabaseUser.email },
+  });
+  if (existingByEmail) {
+    return prisma.user.update({
+      where: { id: existingByEmail.id },
+      data: { supabase_id: supabaseUser.id },
+    });
   }
 
-  if (decoded.type !== 'access' || !decoded.sub) {
-    const err = new Error('Invalid token type');
-    err.statusCode = 401;
-    throw err;
+  const baseUsername =
+    preferredUsername ||
+    supabaseUser.user_metadata?.username ||
+    supabaseUser.email.split('@')[0];
+
+  let username = baseUsername;
+  const usernameTaken = await prisma.user.findUnique({ where: { username } });
+  if (usernameTaken) {
+    username = `${baseUsername}_${supabaseUser.id.slice(0, 6)}`;
   }
 
-  const user = await prisma.user.findUnique({
-    where: { id: Number(decoded.sub) },
-    select: {
-      id: true,
-      username: true,
-      email: true,
-      role: true,
-      fav_symbol_id: true,
-      created_at: true,
+  return prisma.user.create({
+    data: {
+      supabase_id: supabaseUser.id,
+      email: supabaseUser.email,
+      username,
     },
   });
-
-  if (!user) {
-    const err = new Error('User no longer exists');
-    err.statusCode = 401;
-    throw err;
-  }
-
-  return user;
 };
 
-/**
- * Requires a valid JWT access token in the Authorization: Bearer <token> header.
- */
+const extractBearerToken = (req) => {
+  const authHeader = req.headers.authorization;
+  if (!authHeader || !authHeader.startsWith('Bearer ')) {
+    return null;
+  }
+  return authHeader.slice(7).trim();
+};
+
 export const authenticate = async (req, res, next) => {
   try {
-    req.user = await verifyBearerToken(req.headers.authorization);
+    const token = extractBearerToken(req);
+    if (!token) {
+      return res.status(401).json({
+        success: false,
+        message: 'Authorization Bearer token is required',
+      });
+    }
+
+    const supabaseUser = await verifyTokenWithCache(token);
+    if (!supabaseUser) {
+      return res.status(401).json({
+        success: false,
+        message: 'Invalid or expired token',
+      });
+    }
+
+    req.supabaseUser = supabaseUser;
+    req.user = await syncLocalUser(supabaseUser);
+    req.accessToken = token;
     next();
   } catch (error) {
     next(error);
   }
 };
 
-/**
- * Attaches req.user if an Authorization header is provided; otherwise continues anonymously.
- */
 export const optionalAuth = async (req, res, next) => {
   try {
-    if (!req.headers.authorization) {
+    const token = extractBearerToken(req);
+    if (!token) {
+      req.user = null;
+      req.supabaseUser = null;
       return next();
     }
-    req.user = await verifyBearerToken(req.headers.authorization);
+
+    const supabaseUser = await verifyTokenWithCache(token);
+    if (supabaseUser) {
+      req.supabaseUser = supabaseUser;
+      req.user = await syncLocalUser(supabaseUser);
+      req.accessToken = token;
+    } else {
+      req.user = null;
+      req.supabaseUser = null;
+    }
     next();
   } catch (error) {
     next(error);
   }
 };
 
-/**
- * Restricts route access to users with one of the specified roles.
- */
-export const requireRole = (...roles) => {
-  return (req, res, next) => {
-    if (!req.user) {
-      return res.status(401).json({ success: false, message: 'Unauthorized' });
-    }
-    if (!roles.includes(req.user.role)) {
-      return res.status(403).json({ success: false, message: 'Forbidden: insufficient permissions' });
-    }
-    next();
-  };
-};
+export const requireRole = (...allowedRoles) => (req, res, next) => {
+  if (!req.user) {
+    return res.status(401).json({
+      success: false,
+      message: 'Authentication required',
+    });
+  }
 
+  if (!allowedRoles.includes(req.user.role)) {
+    return res.status(403).json({
+      success: false,
+      message: `Forbidden: requires role [${allowedRoles.join(', ')}]`,
+    });
+  }
+
+  next();
+};
