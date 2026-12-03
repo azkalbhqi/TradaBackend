@@ -71,7 +71,7 @@ export const createInformation = async (data) => {
     }
   });
   invalidateInfoCache();
-  void sendPushToAll({
+  await sendPushToAll({
     title: 'New TRADA Information',
     body: created.title,
     data: {

@@ -89,7 +89,7 @@ export const createSignal = async (data) => {
     }
   });
   invalidateSignalCache();
-  void sendPushToAll({
+  await sendPushToAll({
     title: `New ${String(created.type || '').toUpperCase()} Signal: ${created.symbol}`,
     body: `Entry ${created.entry_price} • TP ${created.tp_price} • SL ${created.sl_price}`,
     data: {
