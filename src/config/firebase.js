@@ -1,6 +1,7 @@
 import fs from 'fs';
 import path from 'path';
-import admin from 'firebase-admin';
+import { cert, getApps, initializeApp } from 'firebase-admin/app';
+import { getMessaging } from 'firebase-admin/messaging';
 
 let initialized = false;
 let initAttempted = false;
@@ -36,13 +37,13 @@ export function getFirebaseMessaging() {
   if (!initAttempted) {
     initAttempted = true;
     try {
-      if (admin.apps.length > 0) {
+      if (getApps().length > 0) {
         initialized = true;
       } else {
         const serviceAccount = loadServiceAccount();
         if (serviceAccount) {
-          admin.initializeApp({
-            credential: admin.credential.cert(serviceAccount),
+          initializeApp({
+            credential: cert(serviceAccount),
           });
           initialized = true;
         } else {
@@ -56,6 +57,5 @@ export function getFirebaseMessaging() {
     }
   }
 
-  return initialized ? admin.messaging() : null;
+  return initialized ? getMessaging() : null;
 }
-
