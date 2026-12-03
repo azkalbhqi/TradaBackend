@@ -1,5 +1,6 @@
 import prisma from '../../config/prisma.js';
 import { sharedCache } from '../../utils/cache.js';
+import { sendPushToAll } from '../../services/notification.service.js';
 
 const SIGNAL_CACHE_TTL_MS = 30 * 1000;
 
@@ -88,6 +89,15 @@ export const createSignal = async (data) => {
     }
   });
   invalidateSignalCache();
+  void sendPushToAll({
+    title: `New ${String(created.type || '').toUpperCase()} Signal: ${created.symbol}`,
+    body: `Entry ${created.entry_price} • TP ${created.tp_price} • SL ${created.sl_price}`,
+    data: {
+      type: 'signal',
+      signal_id: created.id,
+      symbol: created.symbol,
+    },
+  });
   return created;
 };
 

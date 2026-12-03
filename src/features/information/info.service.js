@@ -1,6 +1,7 @@
 import prisma from '../../config/prisma.js';
 import { supabase } from '../../config/supabase.js';
 import { sharedCache } from '../../utils/cache.js';
+import { sendPushToAll } from '../../services/notification.service.js';
 
 const INFO_CACHE_TTL_MS = 30 * 1000;
 
@@ -70,6 +71,14 @@ export const createInformation = async (data) => {
     }
   });
   invalidateInfoCache();
+  void sendPushToAll({
+    title: 'New TRADA Information',
+    body: created.title,
+    data: {
+      type: 'information',
+      info_id: created.id,
+    },
+  });
   return created;
 };
 

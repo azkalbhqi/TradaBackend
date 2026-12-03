@@ -1,4 +1,5 @@
 import * as authService from './auth.service.js';
+import * as notificationService from '../../services/notification.service.js';
 
 export const register = async (req, res, next) => {
   try {
@@ -83,6 +84,36 @@ export const getMe = async (req, res, next) => {
         user: req.user,
         supabaseUser: req.supabaseUser,
       },
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const registerDeviceToken = async (req, res, next) => {
+  try {
+    const { token, platform } = req.body;
+    const saved = await notificationService.registerDeviceToken({
+      userId: req.user.id,
+      token,
+      platform,
+    });
+    res.status(200).json({
+      success: true,
+      data: saved,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const removeDeviceToken = async (req, res, next) => {
+  try {
+    const { token } = req.body || {};
+    await notificationService.removeDeviceToken(token);
+    res.status(200).json({
+      success: true,
+      message: 'Device token removed',
     });
   } catch (error) {
     next(error);

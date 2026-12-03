@@ -9,5 +9,7 @@ router.post('/login', authController.login);
 router.post('/refresh', authController.refresh);
 router.post('/logout', authController.logout);
 router.get('/me', authenticate, authController.getMe);
+router.post('/device-token', authenticate, authController.registerDeviceToken);
+router.delete('/device-token', authenticate, authController.removeDeviceToken);
 
 export default router;
