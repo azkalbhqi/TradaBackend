@@ -69,11 +69,18 @@ model AdminLog {
 }
 
 model Symbol {
-  id        Int      @id @default(autoincrement())
-  ticker    String   @unique
-  name      String?
-  category  String?  // Crypto, Forex, Stock
-  icon      String?
+  id                     Int      @id @default(autoincrement())
+  ticker                 String   @unique
+  name                   String?
+  category               String?  // index-commodity, us-stocks, indo-stocks, us-treasury, crypto
+  icon                   String?
+  yahoo_symbol           String?
+  fallback_yahoo_symbols String[] @default([])
+  cnbc_symbol            String?
+  prefer_cnbc_for_yield  Boolean  @default(false)
+  currency               String   @default("USD")
+  is_active              Boolean  @default(true)
+  sort_order             Int      @default(0)
 
   // Relations
   prices           Price[]

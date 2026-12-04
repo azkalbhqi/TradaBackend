@@ -1,4 +1,5 @@
 import axios from 'axios';
+import prisma from '../../config/prisma.js';
 import {
   MARKET_MODULES,
   TICKER_DEFINITIONS,
@@ -159,15 +160,18 @@ const fetchCnbcYieldFallback = async (cnbcSymbol) => {
 /**
  * Fetch quote for a single canonical ticker definition (with cache + fallback)
  */
-const fetchSingleTickerPrice = async (tickerId, { refresh } = {}) => {
-  const cacheKey = `ticker:${tickerId}`;
+const fetchSingleTickerPrice = async (tickerOrDef, { refresh, definitions } = {}) => {
+  const def =
+    typeof tickerOrDef === 'string'
+      ? (definitions?.[tickerOrDef] || TICKER_DEFINITIONS[tickerOrDef])
+      : tickerOrDef;
+  if (!def) {
+    throw new Error(`Unknown ticker definition: ${tickerOrDef}`);
+  }
+
+  const cacheKey = `ticker:${def.ticker}`;
   const cached = getCached(cacheKey, refresh);
   if (cached) return cached;
-
-  const def = TICKER_DEFINITIONS[tickerId];
-  if (!def) {
-    throw new Error(`Unknown ticker definition: ${tickerId}`);
-  }
 
   let quoteData = null;
 
@@ -229,8 +233,10 @@ const fetchSingleTickerPrice = async (tickerId, { refresh } = {}) => {
 /**
  * Fetch batch of canonical tickers in parallel
  */
-export const fetchTickerPrices = async (tickerIds, { refresh } = {}) => {
-  return Promise.all(tickerIds.map((id) => fetchSingleTickerPrice(id, { refresh })));
+export const fetchTickerPrices = async (tickerIds, { refresh, definitions } = {}) => {
+  return Promise.all(
+    tickerIds.map((id) => fetchSingleTickerPrice(id, { refresh, definitions }))
+  );
 };
 
 /**
@@ -375,17 +381,96 @@ export const fetchCmcFearAndGreed = async ({ refresh } = {}) => {
 };
 
 /**
+ * Load market modules & symbol definitions from PostgreSQL `Symbol` table
+ * (with fallback to static constants if DB is empty/unavailable).
+ */
+export const loadMarketRegistry = async ({ refresh } = {}) => {
+  const cached = getCached('registry:db', refresh);
+  if (cached) return cached;
+
+  try {
+    const rows = await prisma.symbol.findMany({
+      where: {
+        is_active: true,
+        yahoo_symbol: { not: null }
+      },
+      orderBy: [{ sort_order: 'asc' }, { id: 'asc' }]
+    });
+
+    if (rows.length > 0) {
+      const definitions = {};
+      const modules = {};
+
+      // Preserve canonical module order & metadata
+      for (const [k, baseMod] of Object.entries(MARKET_MODULES)) {
+        modules[k] = {
+          key: baseMod.key,
+          label: baseMod.label,
+          tickers: [],
+          includeCryptoMarket: baseMod.includeCryptoMarket
+        };
+      }
+
+      for (const row of rows) {
+        const modKey = resolveModuleKey(row.category) || row.category || 'other';
+        if (!modules[modKey]) {
+          modules[modKey] = {
+            key: modKey,
+            label: modKey,
+            tickers: [],
+            includeCryptoMarket: modKey === 'crypto'
+          };
+        }
+
+        definitions[row.ticker] = {
+          ticker: row.ticker,
+          yahooSymbol: row.yahoo_symbol,
+          fallbackYahooSymbols: row.fallback_yahoo_symbols || [],
+          cnbcSymbol: row.cnbc_symbol || null,
+          preferCnbcForYield: Boolean(row.prefer_cnbc_for_yield),
+          name: row.name || row.ticker,
+          currency: row.currency || 'USD'
+        };
+
+        if (!modules[modKey].tickers.includes(row.ticker)) {
+          modules[modKey].tickers.push(row.ticker);
+        }
+      }
+
+      // Drop empty modules only if no symbols exist in them
+      for (const k of Object.keys(modules)) {
+        if (modules[k].tickers.length === 0 && !modules[k].includeCryptoMarket) {
+          delete modules[k];
+        }
+      }
+
+      const registry = { definitions, modules };
+      setCached('registry:db', registry);
+      return registry;
+    }
+  } catch (err) {
+    console.warn('[Market] Falling back to static constants:', err.message);
+  }
+
+  return {
+    definitions: TICKER_DEFINITIONS,
+    modules: MARKET_MODULES
+  };
+};
+
+/**
  * List all available market modules that the user/frontend can choose from
  */
-export const getAvailableModules = () => {
-  return Object.values(MARKET_MODULES).map((mod) => ({
+export const getAvailableModules = async ({ refresh } = {}) => {
+  const { definitions, modules } = await loadMarketRegistry({ refresh });
+  return Object.values(modules).map((mod) => ({
     key: mod.key,
     label: mod.label,
     tickers: mod.tickers.map((t) => ({
       ticker: t,
-      yahoo_symbol: TICKER_DEFINITIONS[t]?.yahooSymbol,
-      name: TICKER_DEFINITIONS[t]?.name,
-      currency: TICKER_DEFINITIONS[t]?.currency
+      yahoo_symbol: definitions[t]?.yahooSymbol,
+      name: definitions[t]?.name,
+      currency: definitions[t]?.currency
     })),
     include_crypto_market: mod.includeCryptoMarket
   }));
@@ -398,13 +483,14 @@ export const getMarketByModule = async (
   moduleInput,
   { start = 1, limit = 10, convert = 'USD', refresh } = {}
 ) => {
-  const key = resolveModuleKey(moduleInput);
-  if (!key) return null;
+  const { definitions, modules } = await loadMarketRegistry({ refresh });
+  const key = resolveModuleKey(moduleInput) || (modules[moduleInput] ? moduleInput : null);
+  if (!key || !modules[key]) return null;
 
-  const mod = MARKET_MODULES[key];
+  const mod = modules[key];
 
   if (!mod.includeCryptoMarket) {
-    const prices = await fetchTickerPrices(mod.tickers, { refresh });
+    const prices = await fetchTickerPrices(mod.tickers, { refresh, definitions });
     return {
       module: mod.key,
       label: mod.label,
@@ -412,9 +498,9 @@ export const getMarketByModule = async (
     };
   }
 
-  // Crypto module includes both Yahoo Finance prices (XBTUSD:CUR, XETUSD:CUR) + CMC market data
+  // Crypto module includes both Yahoo Finance prices + CMC market data
   const [prices, listings, fearAndGreed] = await Promise.all([
-    fetchTickerPrices(mod.tickers, { refresh }),
+    fetchTickerPrices(mod.tickers, { refresh, definitions }),
     fetchCmcListings({ start, limit, convert, refresh }),
     fetchCmcFearAndGreed({ refresh })
   ]);
@@ -440,7 +526,8 @@ export const getMarketsOverview = async ({
   convert = 'USD',
   refresh
 } = {}) => {
-  let targetKeys = Object.keys(MARKET_MODULES);
+  const { definitions, modules } = await loadMarketRegistry({ refresh });
+  let targetKeys = Object.keys(modules);
 
   if (modulesQuery) {
     const rawItems = Array.isArray(modulesQuery)
@@ -453,8 +540,8 @@ export const getMarketsOverview = async ({
     for (const item of rawItems) {
       const trimmed = item.trim();
       if (!trimmed) continue;
-      const key = resolveModuleKey(trimmed);
-      if (!key) {
+      const key = resolveModuleKey(trimmed) || (modules[trimmed] ? trimmed : null);
+      if (!key || !modules[key]) {
         invalid.push(trimmed);
       } else if (!resolved.includes(key)) {
         resolved.push(key);
@@ -463,7 +550,7 @@ export const getMarketsOverview = async ({
 
     if (invalid.length > 0) {
       const err = new Error(
-        `Invalid market module(s): ${invalid.join(', ')}. Available modules: ${Object.keys(MARKET_MODULES).join(', ')}`
+        `Invalid market module(s): ${invalid.join(', ')}. Available modules: ${Object.keys(modules).join(', ')}`
       );
       err.statusCode = 400;
       throw err;
@@ -475,14 +562,14 @@ export const getMarketsOverview = async ({
   }
 
   const allNeededTickers = [
-    ...new Set(targetKeys.flatMap((k) => MARKET_MODULES[k].tickers))
+    ...new Set(targetKeys.flatMap((k) => modules[k].tickers))
   ];
   const needsCryptoMarket = targetKeys.some(
-    (k) => MARKET_MODULES[k].includeCryptoMarket
+    (k) => modules[k].includeCryptoMarket
   );
 
   const [allPrices, cmcListings, cmcFearAndGreed] = await Promise.all([
-    fetchTickerPrices(allNeededTickers, { refresh }),
+    fetchTickerPrices(allNeededTickers, { refresh, definitions }),
     needsCryptoMarket
       ? fetchCmcListings({ start, limit, convert, refresh })
       : Promise.resolve(null),
@@ -494,7 +581,7 @@ export const getMarketsOverview = async ({
   const priceByTicker = new Map(allPrices.map((p) => [p.ticker, p]));
 
   return targetKeys.map((key) => {
-    const mod = MARKET_MODULES[key];
+    const mod = modules[key];
     const modulePrices = mod.tickers.map((t) => priceByTicker.get(t));
 
     if (!mod.includeCryptoMarket) {
@@ -515,4 +602,72 @@ export const getMarketsOverview = async ({
       }
     };
   });
+};
+
+export const listMarketSymbols = async () => {
+  return prisma.symbol.findMany({
+    orderBy: [{ sort_order: 'asc' }, { id: 'asc' }]
+  });
+};
+
+export const createMarketSymbol = async (payload) => {
+  const created = await prisma.symbol.create({
+    data: {
+      ticker: String(payload.ticker).trim().toUpperCase(),
+      name: payload.name || null,
+      category: payload.category || null,
+      icon: payload.icon || null,
+      yahoo_symbol: payload.yahoo_symbol || null,
+      fallback_yahoo_symbols: Array.isArray(payload.fallback_yahoo_symbols)
+        ? payload.fallback_yahoo_symbols
+        : [],
+      cnbc_symbol: payload.cnbc_symbol || null,
+      prefer_cnbc_for_yield: Boolean(payload.prefer_cnbc_for_yield),
+      currency: payload.currency || 'USD',
+      is_active: payload.is_active !== false,
+      sort_order: Number(payload.sort_order) || 0
+    }
+  });
+  sharedCache.invalidatePrefix('market:');
+  return created;
+};
+
+export const updateMarketSymbol = async (id, payload) => {
+  const updated = await prisma.symbol.update({
+    where: { id: Number(id) },
+    data: {
+      ...(payload.ticker !== undefined && {
+        ticker: String(payload.ticker).trim().toUpperCase()
+      }),
+      ...(payload.name !== undefined && { name: payload.name }),
+      ...(payload.category !== undefined && { category: payload.category }),
+      ...(payload.icon !== undefined && { icon: payload.icon }),
+      ...(payload.yahoo_symbol !== undefined && {
+        yahoo_symbol: payload.yahoo_symbol
+      }),
+      ...(payload.fallback_yahoo_symbols !== undefined && {
+        fallback_yahoo_symbols: payload.fallback_yahoo_symbols
+      }),
+      ...(payload.cnbc_symbol !== undefined && {
+        cnbc_symbol: payload.cnbc_symbol
+      }),
+      ...(payload.prefer_cnbc_for_yield !== undefined && {
+        prefer_cnbc_for_yield: Boolean(payload.prefer_cnbc_for_yield)
+      }),
+      ...(payload.currency !== undefined && { currency: payload.currency }),
+      ...(payload.is_active !== undefined && {
+        is_active: Boolean(payload.is_active)
+      }),
+      ...(payload.sort_order !== undefined && {
+        sort_order: Number(payload.sort_order) || 0
+      })
+    }
+  });
+  sharedCache.invalidatePrefix('market:');
+  return updated;
+};
+
+export const deleteMarketSymbol = async (id) => {
+  await prisma.symbol.delete({ where: { id: Number(id) } });
+  sharedCache.invalidatePrefix('market:');
 };

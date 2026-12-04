@@ -1,5 +1,6 @@
 import express from 'express';
 import * as marketController from './market.controller.js';
+import { authenticate, requireRole } from '../../middlewares/auth.middleware.js';
 
 const router = express.Router();
 
@@ -8,6 +9,12 @@ router.get('/', marketController.getMarkets);
 
 // GET /market/modules — Daftar modul market beserta ticker yang bisa dipilih user
 router.get('/modules', marketController.getModules);
+
+// Symbol DB CRUD (admin & superadmin)
+router.get('/symbols', authenticate, requireRole('admin', 'superadmin'), marketController.listSymbols);
+router.post('/symbols', authenticate, requireRole('admin', 'superadmin'), marketController.createSymbol);
+router.put('/symbols/:id', authenticate, requireRole('admin', 'superadmin'), marketController.updateSymbol);
+router.delete('/symbols/:id', authenticate, requireRole('admin', 'superadmin'), marketController.deleteSymbol);
 
 // GET /market/crypto/listings — Data market CoinMarketCap listings terbaru
 router.get('/crypto/listings', marketController.getCryptoListings);
