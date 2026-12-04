@@ -10,6 +10,12 @@ router.get('/', marketController.getMarkets);
 // GET /market/modules — Daftar modul market beserta ticker yang bisa dipilih user
 router.get('/modules', marketController.getModules);
 
+// GET /market/search?q=... — Global on-demand search (US stocks, IDX .JK, crypto, etc.)
+router.get('/search', marketController.searchMarket);
+
+// GET /market/quote?symbol=... — Live quote on-demand for any searched Yahoo symbol
+router.get('/quote', marketController.getQuote);
+
 // Symbol DB CRUD (admin & superadmin)
 router.get('/symbols', authenticate, requireRole('admin', 'superadmin'), marketController.listSymbols);
 router.post('/symbols', authenticate, requireRole('admin', 'superadmin'), marketController.createSymbol);

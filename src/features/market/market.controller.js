@@ -134,3 +134,29 @@ export const deleteSymbol = async (req, res, next) => {
     next(error);
   }
 };
+
+export const searchMarket = async (req, res, next) => {
+  try {
+    const { q, category, limit } = req.query;
+    const data = await marketService.searchMarketSymbols({ q, category, limit });
+    res.status(200).json({ success: true, data });
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const getQuote = async (req, res, next) => {
+  try {
+    const { symbol, ticker, name, icon, refresh } = req.query;
+    const data = await marketService.fetchQuoteBySymbol({
+      symbol,
+      ticker,
+      name,
+      icon,
+      refresh
+    });
+    res.status(200).json({ success: true, data });
+  } catch (error) {
+    next(error);
+  }
+};

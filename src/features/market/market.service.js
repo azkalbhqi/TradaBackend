@@ -677,3 +677,182 @@ export const deleteMarketSymbol = async (id) => {
   await prisma.symbol.delete({ where: { id: Number(id) } });
   sharedCache.invalidatePrefix('market:');
 };
+
+const US_EXCHANGES = new Set(['NMS', 'NYQ', 'NGM', 'NCM', 'ASE', 'PCX', 'BTS', 'NAS']);
+
+/**
+ * Search any stock/crypto/index/commodity via DB + Yahoo Finance autocomplete
+ */
+export const searchMarketSymbols = async ({ q, category, limit = 15 } = {}) => {
+  const query = String(q || '').trim();
+  if (!query) return [];
+
+  const safeLimit = Math.min(Math.max(Number(limit) || 15, 1), 25);
+  const cacheKey = `search:${query.toLowerCase()}:${category || 'all'}:${safeLimit}`;
+  const cached = getCached(cacheKey, false);
+  if (cached) return cached;
+
+  const results = [];
+  const seenYahoo = new Set();
+
+  // 1. Local DB matches first
+  try {
+    const dbRows = await prisma.symbol.findMany({
+      where: {
+        is_active: true,
+        yahoo_symbol: { not: null },
+        ...(category ? { category } : {}),
+        OR: [
+          { ticker: { contains: query, mode: 'insensitive' } },
+          { name: { contains: query, mode: 'insensitive' } },
+          { yahoo_symbol: { contains: query, mode: 'insensitive' } }
+        ]
+      },
+      take: 8,
+      orderBy: [{ sort_order: 'asc' }, { id: 'asc' }]
+    });
+
+    for (const row of dbRows) {
+      if (!row.yahoo_symbol || seenYahoo.has(row.yahoo_symbol)) continue;
+      seenYahoo.add(row.yahoo_symbol);
+      results.push({
+        ticker: row.ticker,
+        yahoo_symbol: row.yahoo_symbol,
+        name: row.name || row.ticker,
+        exchange: row.category || '',
+        quote_type: row.category === 'crypto' ? 'CRYPTOCURRENCY' : 'EQUITY',
+        currency: row.currency || 'USD',
+        icon: row.icon || null
+      });
+    }
+  } catch {
+    // Ignore DB search error and continue with Yahoo Finance search
+  }
+
+  // 2. Yahoo Finance global search (if category is indo-stocks, query both raw & .JK)
+  const searchTerm =
+    category === 'indo-stocks' && !query.toUpperCase().endsWith('.JK')
+      ? `${query}.JK`
+      : query;
+
+  const queriesToRun =
+    category === 'indo-stocks' && searchTerm !== query
+      ? [searchTerm, query]
+      : [query];
+
+  for (const term of queriesToRun) {
+    for (const host of YAHOO_HOSTS) {
+      try {
+        const res = await axios.get(`${host}/v1/finance/search`, {
+          params: { q: term, quotesCount: safeLimit, newsCount: 0 },
+          headers: {
+            'User-Agent': DEFAULT_USER_AGENT,
+            Accept: 'application/json'
+          },
+          timeout: 6000
+        });
+
+        const quotes = Array.isArray(res.data?.quotes) ? res.data.quotes : [];
+        for (const item of quotes) {
+          const sym = item.symbol;
+          if (!sym || seenYahoo.has(sym)) continue;
+          if (!item.quoteType || item.quoteType === 'OPTION') continue;
+
+          if (category === 'indo-stocks' && !sym.endsWith('.JK')) continue;
+          if (
+            category === 'us-stocks' &&
+            (sym.includes('.') || !US_EXCHANGES.has(item.exchange || ''))
+          ) {
+            continue;
+          }
+          if (category === 'crypto' && item.quoteType !== 'CRYPTOCURRENCY') {
+            continue;
+          }
+
+          seenYahoo.add(sym);
+          const isJk = sym.endsWith('.JK');
+          const cleanUsSym =
+            !sym.includes('.') && !sym.includes('^') && !sym.includes('=') && !sym.includes('-')
+              ? sym
+              : null;
+
+          results.push({
+            ticker: sym,
+            yahoo_symbol: sym,
+            name: item.longname || item.shortname || sym,
+            exchange: item.exchDisp || item.exchange || '',
+            quote_type: item.quoteType || 'EQUITY',
+            currency: isJk ? 'IDR' : 'USD',
+            icon: cleanUsSym
+              ? `https://assets.parqet.com/logos/symbol/${encodeURIComponent(cleanUsSym)}?format=png`
+              : null
+          });
+          if (results.length >= safeLimit) break;
+        }
+        break;
+      } catch {
+        // try next host
+      }
+    }
+    if (results.length >= safeLimit) break;
+  }
+
+  const trimmed = results.slice(0, safeLimit);
+  setCached(cacheKey, trimmed);
+  return trimmed;
+};
+
+/**
+ * Fetch a live quote on demand for any Yahoo symbol
+ */
+export const fetchQuoteBySymbol = async ({
+  symbol,
+  ticker,
+  name,
+  icon,
+  refresh
+} = {}) => {
+  const rawSym = String(symbol || '').trim();
+  if (!rawSym) {
+    const err = new Error('symbol query parameter is required');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const cacheKey = `quote:${rawSym}`;
+  const cached = getCached(cacheKey, refresh);
+  if (cached) return cached;
+
+  const quoteData = await fetchYahooChartQuote(rawSym);
+  const isJk = rawSym.toUpperCase().endsWith('.JK');
+  const cleanUsSym =
+    !rawSym.includes('.') && !rawSym.includes('^') && !rawSym.includes('=') && !rawSym.includes('-')
+      ? rawSym.toUpperCase()
+      : null;
+
+  const normalized = {
+    ticker: ticker || rawSym,
+    yahoo_symbol: quoteData?.yahoo_symbol || rawSym,
+    name: quoteData?.name || name || rawSym,
+    icon:
+      icon ||
+      (cleanUsSym
+        ? `https://assets.parqet.com/logos/symbol/${encodeURIComponent(cleanUsSym)}?format=png`
+        : null),
+    price: quoteData?.price ?? null,
+    previous_close: quoteData?.previous_close ?? null,
+    change: quoteData?.change ?? null,
+    percent_change: quoteData?.percent_change ?? null,
+    open: quoteData?.open ?? null,
+    high: quoteData?.high ?? null,
+    low: quoteData?.low ?? null,
+    volume: quoteData?.volume ?? null,
+    currency: quoteData?.currency || (isJk ? 'IDR' : 'USD'),
+    updated_at: quoteData?.updated_at || new Date().toISOString()
+  };
+
+  if (normalized.price !== null) {
+    setCached(cacheKey, normalized);
+  }
+  return normalized;
+};
