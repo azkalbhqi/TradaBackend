@@ -212,6 +212,7 @@ const fetchSingleTickerPrice = async (tickerOrDef, { refresh, definitions } = {}
     ticker: def.ticker,
     yahoo_symbol: quoteData?.yahoo_symbol || def.yahooSymbol,
     name: quoteData?.name || def.name,
+    icon: def.icon || null,
     price: quoteData?.price ?? null,
     previous_close: quoteData?.previous_close ?? null,
     change: quoteData?.change ?? null,
@@ -316,6 +317,9 @@ export const fetchCmcListings = async ({
         name: coin.name,
         symbol: coin.symbol,
         slug: coin.slug,
+        icon: coin.id
+          ? `https://s2.coinmarketcap.com/static/img/coins/64x64/${coin.id}.png`
+          : null,
         circulating_supply: coin.circulating_supply ?? coin.circulatingSupply ?? null,
         total_supply: coin.total_supply ?? coin.totalSupply ?? null,
         max_supply: coin.max_supply ?? coin.maxSupply ?? null,
@@ -429,6 +433,7 @@ export const loadMarketRegistry = async ({ refresh } = {}) => {
           cnbcSymbol: row.cnbc_symbol || null,
           preferCnbcForYield: Boolean(row.prefer_cnbc_for_yield),
           name: row.name || row.ticker,
+          icon: row.icon || null,
           currency: row.currency || 'USD'
         };
 
@@ -470,6 +475,7 @@ export const getAvailableModules = async ({ refresh } = {}) => {
       ticker: t,
       yahoo_symbol: definitions[t]?.yahooSymbol,
       name: definitions[t]?.name,
+      icon: definitions[t]?.icon || null,
       currency: definitions[t]?.currency
     })),
     include_crypto_market: mod.includeCryptoMarket
